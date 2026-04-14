@@ -104,8 +104,6 @@ locals {
       }
     }
   }
-
-  task_containers = local.dynatrace_enabled ? concat([local.oneagent_container], [local.app_container]) : [local.app_container]
 }
 
 resource "aws_security_group" "alb" {
@@ -274,7 +272,7 @@ resource "aws_ecs_task_definition" "app" {
     }
   }
 
-  container_definitions = jsonencode(local.task_containers)
+  container_definitions = local.dynatrace_enabled ? jsonencode([local.oneagent_container, local.app_container]) : jsonencode([local.app_container])
 
   tags = var.tags
 }
