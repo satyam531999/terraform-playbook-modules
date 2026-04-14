@@ -43,6 +43,30 @@ variable "memory" {
   default = 512
 }
 
+variable "enable_oneagent_sidecar" {
+  type        = bool
+  description = "Enable Dynatrace OneAgent sidecar for ECS tasks"
+  default     = false
+}
+
+variable "dynatrace_secret_arn" {
+  type        = string
+  description = "Secrets Manager ARN containing Dynatrace API token"
+  default     = ""
+}
+
+variable "dynatrace_api_url_parameter" {
+  type        = string
+  description = "SSM parameter name containing Dynatrace environment API URL"
+  default     = ""
+}
+
+variable "oneagent_image" {
+  type        = string
+  description = "Container image for Dynatrace OneAgent sidecar"
+  default     = ""
+}
+
 variable "tags" {
   type    = map(string)
   default = {}
