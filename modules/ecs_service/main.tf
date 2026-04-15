@@ -5,18 +5,11 @@ resource "aws_cloudwatch_log_group" "app" {
   tags = var.tags
 }
 
-resource "aws_cloudwatch_log_group" "oneagent" {
-  name              = "/ecs/${var.name_prefix}-oneagent"
-  retention_in_days = 14
-
-  tags = var.tags
-}
-
 locals {
-  image_reference = element(reverse(split("/", var.container_image)), 0)
-  app_version     = try(element(split(":", local.image_reference), 1), "latest")
-  app_env         = lookup(var.tags, "env", var.name_prefix)
-  dynatrace_enabled = var.enable_oneagent_sidecar
+  image_reference        = element(reverse(split("/", var.container_image)), 0)
+  app_version            = try(element(split(":", local.image_reference), 1), "latest")
+  app_env                = lookup(var.tags, "env", var.name_prefix)
+  dynatrace_otel_enabled = var.enable_dynatrace_otel && var.dynatrace_secret_arn != "" && var.dynatrace_otlp_endpoint != ""
 
   app_container = {
     name      = "app"
@@ -54,55 +47,42 @@ locals {
         name  = "APP_IMAGE"
         value = var.container_image
       }
-      ], local.dynatrace_enabled ? [
+      ], local.dynatrace_otel_enabled ? [
       {
-        name  = "LD_PRELOAD"
-        value = "/opt/dynatrace/oneagent/agent/lib64/liboneagentproc.so"
+        name  = "OTEL_SERVICE_NAME"
+        value = "observable-demo-app"
+      },
+      {
+        name  = "OTEL_EXPORTER_OTLP_ENDPOINT"
+        value = trimsuffix(var.dynatrace_otlp_endpoint, "/")
+      },
+      {
+        name  = "OTEL_EXPORTER_OTLP_PROTOCOL"
+        value = "http/protobuf"
+      },
+      {
+        name  = "OTEL_TRACES_EXPORTER"
+        value = "otlp"
+      },
+      {
+        name  = "OTEL_METRICS_EXPORTER"
+        value = "otlp"
+      },
+      {
+        name  = "OTEL_LOGS_EXPORTER"
+        value = "none"
+      },
+      {
+        name  = "OTEL_RESOURCE_ATTRIBUTES"
+        value = "deployment.environment=${local.app_env},service.version=${local.app_version}"
       }
     ] : [])
-    mountPoints = local.dynatrace_enabled ? [
-      {
-        sourceVolume  = "oneagent"
-        containerPath = "/opt/dynatrace/oneagent"
-        readOnly      = true
-      }
-    ] : []
-    dependsOn = local.dynatrace_enabled ? [
-      {
-        containerName = "oneagent"
-        condition     = "START"
-      }
-    ] : []
-  }
-
-  oneagent_container = {
-    name      = "oneagent"
-    image     = var.oneagent_image
-    essential = false
-    secrets = [
+    secrets = local.dynatrace_otel_enabled ? [
       {
         name      = "DT_API_TOKEN"
         valueFrom = var.dynatrace_secret_arn
-      },
-      {
-        name      = "DT_API_URL"
-        valueFrom = var.dynatrace_api_url_parameter
       }
-    ]
-    mountPoints = [
-      {
-        sourceVolume  = "oneagent"
-        containerPath = "/opt/dynatrace/oneagent"
-      }
-    ]
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        awslogs-region        = var.aws_region
-        awslogs-group         = aws_cloudwatch_log_group.oneagent.name
-        awslogs-stream-prefix = "ecs"
-      }
-    }
+    ] : []
   }
 }
 
@@ -219,15 +199,8 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-resource "aws_iam_role" "ecs_task" {
-  name               = "${var.name_prefix}-ecs-task-role"
-  assume_role_policy = data.aws_iam_policy_document.ecs_task_execution_assume.json
-
-  tags = var.tags
-}
-
-data "aws_iam_policy_document" "ecs_task_dynatrace" {
-  count = local.dynatrace_enabled ? 1 : 0
+data "aws_iam_policy_document" "ecs_task_execution_dynatrace" {
+  count = local.dynatrace_otel_enabled ? 1 : 0
 
   statement {
     sid     = "DynatraceTokenSecretRead"
@@ -237,22 +210,13 @@ data "aws_iam_policy_document" "ecs_task_dynatrace" {
       var.dynatrace_secret_arn
     ]
   }
-
-  statement {
-    sid     = "DynatraceApiUrlRead"
-    effect  = "Allow"
-    actions = ["ssm:GetParameter"]
-    resources = [
-      "arn:aws:ssm:${var.aws_region}:*:parameter${var.dynatrace_api_url_parameter}"
-    ]
-  }
 }
 
-resource "aws_iam_role_policy" "ecs_task_dynatrace" {
-  count  = local.dynatrace_enabled ? 1 : 0
-  name   = "${var.name_prefix}-ecs-task-dynatrace"
-  role   = aws_iam_role.ecs_task.id
-  policy = data.aws_iam_policy_document.ecs_task_dynatrace[0].json
+resource "aws_iam_role_policy" "ecs_task_execution_dynatrace" {
+  count  = local.dynatrace_otel_enabled ? 1 : 0
+  name   = "${var.name_prefix}-ecs-exec-dynatrace"
+  role   = aws_iam_role.ecs_task_execution.id
+  policy = data.aws_iam_policy_document.ecs_task_execution_dynatrace[0].json
 }
 
 resource "aws_ecs_task_definition" "app" {
@@ -262,17 +226,8 @@ resource "aws_ecs_task_definition" "app" {
   cpu                      = var.cpu
   memory                   = var.memory
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
-  task_role_arn            = aws_iam_role.ecs_task.arn
 
-  dynamic "volume" {
-    for_each = local.dynatrace_enabled ? [1] : []
-
-    content {
-      name = "oneagent"
-    }
-  }
-
-  container_definitions = local.dynatrace_enabled ? jsonencode([local.oneagent_container, local.app_container]) : jsonencode([local.app_container])
+  container_definitions = jsonencode([local.app_container])
 
   tags = var.tags
 }
