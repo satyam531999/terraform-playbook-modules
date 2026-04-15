@@ -9,7 +9,9 @@ locals {
   image_reference        = element(reverse(split("/", var.container_image)), 0)
   app_version            = try(element(split(":", local.image_reference), 1), "latest")
   app_env                = lookup(var.tags, "env", var.name_prefix)
-  dynatrace_otel_enabled = var.enable_dynatrace_otel && var.dynatrace_secret_arn != "" && var.dynatrace_otlp_endpoint != ""
+  # Keep this flag plan-time deterministic. Secret ARN may be unknown during first plan
+  # after destroy because it is created in the same apply.
+  dynatrace_otel_enabled = var.enable_dynatrace_otel
 
   app_container = {
     name      = "app"
